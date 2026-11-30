@@ -379,3 +379,21 @@ def test_battery_columns_in_the_exports():
     assert y1[yh.index("Aanschaf batterijen")] == "600,00"
     # 0.50 per day: 600 / (0.5 * 365) = 3.3 years
     assert y1[yh.index("Terugverdientijd jaren")] == "3,30"
+
+
+def test_battery_statistics_before_the_first_battery_do_not_count():
+    s = ov.parse_settings({"contracten": [{"naam": "vast", "vanaf": "2026-01-14", "stroom": 0.25,
+                                        "teruglevering": 0.1, "gas": 1.2, "vast_per_dag": 2.5}],
+                        "batterijen": [{"naam": "a", "vanaf": "2026-11-15", "aanschaf": 1000}]})
+    days = {}
+    d = date(2026, 10, 1)
+    while d < date(2026, 11, 30):
+        # the discharge statistic took over the history of an older sensor: 5 kWh a day
+        days[d] = ov.Usage(import_kwh=10, pv_kwh=5, export_kwh=2, bat_out_kwh=5.0,
+                        bat_in_kwh=4.0 if d >= date(2026, 11, 15) else 0.0)
+        d += timedelta(days=1)
+    year = ov.build_overview(days, date(2026, 11, 30), s)[0]
+    assert round(year.usage.bat_in_kwh, 1) == 4.0 * 15
+    assert round(year.usage.bat_out_kwh, 1) == 5.0 * 15
+    october = next(r for r in year.rows if r.month == date(2026, 10, 1))
+    assert october.usage.bat_out_kwh == 0 and round(october.usage.total_kwh) == 31 * 13

@@ -714,6 +714,11 @@ def build_overview(days: dict[date, Usage], today: date, s: CostSettings) -> lis
             usage, costs = Usage(), Costs()
             for d in span:
                 u = days.get(d, Usage()) if d < today else per_day
+                if (s.battery_start is not None and d < s.battery_start
+                        and (u.bat_in_kwh or u.bat_out_kwh or u.bat_saving)):
+                    # a battery statistic with history from before the batteries (a sensor
+                    # that took over the history of another one) does not count
+                    u = replace(u, bat_in_kwh=0.0, bat_out_kwh=0.0, bat_saving=None)
                 usage, costs = usage + u, costs + day_costs(d, u, s)
             month_end = m + timedelta(days=n - 1)
             advance = s.advance(m) if last == month_end else 0.0
