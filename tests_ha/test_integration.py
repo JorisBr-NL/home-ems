@@ -646,3 +646,96 @@ async def test_the_fixed_tariff_is_decided_per_quarter(recorder_mock, hass, free
     slots = entry.runtime_data.build_slots()
     assert {(s.price, s.market) for s in slots[:96]} == {(0.30, 0.05)}
     assert {(s.price, s.market) for s in slots[96:]} == {(0.40, 0.10)}
+
+
+def _two_batteries(hass):
+    """Two batteries as devices; the first one is the reserve battery. Returns the entry."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    other = MockConfigEntry(domain="test")
+    other.add_to_hass(hass)
+    ids = {}
+    for name in ("Hall", "Barn"):
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=other.entry_id, identifiers={("test", name)}, name=name)
+        for kind in ("power", "soc"):
+            ids[name, kind] = er.async_get(hass).async_get_or_create(
+                "sensor", "test", f"{name}_{kind}", device_id=device.id,
+                suggested_object_id=f"{name.lower()}_{kind}").entity_id
+    hass.states.async_set(ids["Hall", "power"], "0")
+    hass.states.async_set(ids["Hall", "soc"], "50")
+    hass.states.async_set(ids["Barn", "power"], "unavailable")
+    hass.states.async_set("number.barn_limit", "unavailable")
+    return MockConfigEntry(
+        domain=DOMAIN, title="Home EMS", unique_id=DOMAIN,
+        data={**DATA, "battery_power": [ids["Barn", "power"], ids["Hall", "power"]]},
+        options={**NO_NIGHT, "reserve_soc_entity": ids["Hall", "soc"],
+                 "reserve_hold_entities": ["number.barn_limit"]})
+
+
+def _battery_switches(hass):
+    return [s for s in hass.states.async_all("switch") if "battery_in_use" in s.entity_id]
+
+
+async def test_a_battery_switched_off_for_the_winter_gives_no_notice(recorder_mock, hass, freezer):
+    entry = _two_batteries(hass)
+    set_house(hass)
+    await _setup(hass, entry)
+    switches = _battery_switches(hass)
+    assert len(switches) == 1                                  # not for the reserve battery
+    assert switches[0].state == "on" and switches[0].name.endswith("Battery in use: Barn")
+    assert switches[0].attributes["reporting"] is False
+    for _ in range(7):
+        freezer.tick(timedelta(minutes=5))
+        await _refresh(hass, entry)
+    assert hass.states.get(PROBLEM).state == "on"
+    assert set(entry.runtime_data.sensor_watch.reported) == {"sensor.barn_power", "number.barn_limit"}
+
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switches[0].entity_id},
+                                   blocking=True)
+    await hass.async_block_till_done()
+    await _refresh(hass, entry)
+    state = hass.states.get(PROBLEM)
+    assert state.state == "off" and state.attributes["problems"] == []
+    assert state.attributes["sensors"]["battery_power"]["sensor.barn_power"] == "switched_off"
+    assert "home_ems_sensor_problem" not in hass.data["persistent_notification"]
+
+    # it stays off after a reload
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _battery_switches(hass)[0].state == "off"
+
+
+async def test_the_season_advice_comes_once_and_ends_with_the_switch(recorder_mock, hass, freezer):
+    from custom_components.home_ems.overview import Usage
+    freezer.move_to("2027-11-20 12:00:00+00:00")
+    entry = _two_batteries(hass)
+    set_house(hass)
+    await _setup(hass, entry)
+    c = entry.runtime_data
+    now = dt_util.now()
+
+    def days(export):
+        return {now.date() - timedelta(days=i): Usage(import_kwh=9, export_kwh=export, pv_kwh=9)
+                for i in range(1, 15)}
+
+    def advice():
+        return next(s for s in hass.states.async_all("sensor") if "season" in s.entity_id)
+
+    notes = hass.data["persistent_notification"]
+    assert advice().state == "fine"
+    c._advise_battery_season(days(1.0), now)
+    c.async_update_listeners()
+    await hass.async_block_till_done()
+    assert advice().state == "turn_off" and advice().attributes["batteries"] == ["Barn"]
+    assert advice().attributes["solar_to_store_kwh_day"] == 1.0
+    assert "Barn" in notes["home_ems_battery_season"]["message"]
+
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": _battery_switches(hass)[0].entity_id}, blocking=True)
+    await hass.async_block_till_done()
+    assert advice().state == "fine" and "home_ems_battery_season" not in notes
+
+    freezer.move_to("2028-03-05 12:00:00+00:00")
+    now = dt_util.now()
+    c._advise_battery_season(days(6.0), now)
+    assert c.season_advice.state == "turn_on" and "home_ems_battery_season" in notes

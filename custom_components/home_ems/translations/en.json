@@ -204,6 +204,14 @@
       "appliance_start": {
         "name": "Best appliance start"
       },
+      "battery_season": {
+        "name": "Battery season advice",
+        "state": {
+          "fine": "Nothing to do",
+          "turn_on": "Switch on",
+          "turn_off": "Switch off for the winter"
+        }
+      },
       "battery_reserve_status": {
         "name": "Battery reserve status",
         "state": {
@@ -217,6 +225,9 @@
       }
     },
     "switch": {
+      "battery_in_use": {
+        "name": "Battery in use: {name}"
+      },
       "appliance_wait": {
         "name": "Wait for a good moment: {name}"
       },

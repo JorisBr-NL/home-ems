@@ -25,6 +25,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import OVERVIEW_STATUSES, PLAN_STATUSES
 from .executor import STATUSES as CONTROL_STATUSES
+from .battery_season import ADVICES
 from .reserve import STATUSES as RESERVE_STATUSES
 from .coordinator import HomeEmsConfigEntry, HomeEmsCoordinator
 from .entity import HomeEmsEntity
@@ -264,6 +265,16 @@ SENSORS: tuple[HomeEmsSensorDescription, ...] = (
                             "stop_soc": c.reserve_settings().stop_soc,
                             "charge_power_w": c.reserve_settings().power_w}
         | c.reserve.to_dict(),
+    ),
+    # --- switch a battery off for the winter, on again in spring (v0.14.1)
+    HomeEmsSensorDescription(
+        key="battery_season",
+        device_class=SensorDeviceClass.ENUM,
+        options=ADVICES,
+        value_fn=lambda c: c.season_advice.state,
+        attrs_fn=lambda c: {"batteries": [c.battery_name(e) for e in c.season_advice.given],
+                            "solar_to_store_kwh_day": round(c.season_advice.surplus, 1)
+                            if c.season_advice.surplus is not None else None},
     ),
     HomeEmsSensorDescription(
         key="setpoint_writes_today",

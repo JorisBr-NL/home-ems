@@ -204,6 +204,14 @@
       "appliance_start": {
         "name": "Beste starttijd witgoed"
       },
+      "battery_season": {
+        "name": "Seizoensadvies batterij",
+        "state": {
+          "fine": "Niets te doen",
+          "turn_on": "Aanzetten",
+          "turn_off": "Uitzetten voor de winter"
+        }
+      },
       "battery_reserve_status": {
         "name": "Status batterijreserve",
         "state": {
@@ -217,6 +225,9 @@
       }
     },
     "switch": {
+      "battery_in_use": {
+        "name": "Batterij in gebruik: {name}"
+      },
       "appliance_wait": {
         "name": "Wacht op goed moment: {name}"
       },

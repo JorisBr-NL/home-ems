@@ -18,7 +18,7 @@ Things Home EMS cannot fix but should notice:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -124,6 +124,19 @@ class SensorWatch:
     def since(self, entity: str) -> datetime | None:
         watch = self.watches.get(entity)
         return watch.since if watch else None
+
+
+def resting(batteries: Sequence[str], off: Collection[str], reserve_battery: str | None,
+            held_back: Sequence[str]) -> set[str]:
+    """The entities that may be silent because their battery is switched off on purpose
+    (v0.14.1), such as for the winter: its power sensor, and the discharge limits that are
+    held back during a reserve charge once no battery other than the reserve battery is in
+    use. The reserve battery itself can never be marked as off."""
+    others = [b for b in batteries if b != reserve_battery]
+    out = {b for b in others if b in off}
+    if others and len(out) == len(set(others)):
+        out.update(held_back)
+    return out
 
 
 MAIN, BACKUP = "main", "backup"
