@@ -125,3 +125,24 @@ def test_power_without_a_complete_source_is_what_is_known():
     # the backup drops out while the main one is back: no waiting
     assert p.pick([None], [300.0], minutes(3)) == 300.0
     assert p.pick([250.0], [None], minutes(4)) == 250.0 and p.source == watch.MAIN
+
+
+def test_a_battery_that_is_off_on_purpose_may_be_silent():
+    both, limit = ["sensor.a", "sensor.b"], ["number.b_limit"]
+    assert watch.resting(both, set(), "sensor.a", limit) == set()
+    assert watch.resting(both, {"sensor.b"}, "sensor.a", limit) == {"sensor.b", "number.b_limit"}
+    # the reserve battery may never go missing unnoticed
+    assert watch.resting(both, {"sensor.a"}, "sensor.a", limit) == set()
+    # another battery is still in use: its limit is still needed
+    three = [*both, "sensor.c"]
+    assert watch.resting(three, {"sensor.b"}, "sensor.a", limit) == {"sensor.b"}
+    assert watch.resting([], set(), None, limit) == set()
+
+
+def test_switching_a_battery_off_ends_its_notice():
+    w = watch.SensorWatch()
+    bad = {"sensor.a": None, "sensor.b": watch.UNAVAILABLE}
+    for m in range(0, 40):
+        w.update(bad, minutes(m))
+    assert w.reported == {"sensor.b": watch.UNAVAILABLE}
+    assert w.update({"sensor.a": None}, minutes(41)) is True and w.reported == {}

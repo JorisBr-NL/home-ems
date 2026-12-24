@@ -162,6 +162,10 @@ Valt een sensor weg of krijgt hij een andere naam, dan werkt Home EMS door met m
 - **Reserve voor het warmtepompvermogen** (optioneel, via *Opnieuw configureren*): geven de gewone sensoren niet allemaal een waarde, dan gebruikt Home EMS meteen de reserve. Pas als de gewone sensoren 5 minuten compleet terug zijn, gaat het terug. Handig als de ene set uit de cloud komt en de andere lokaal.
 - **Leren pauzeert** zolang de warmtemeting, het vermogen of de buitentemperatuur ontbreekt: er komt niets bij, maar er wordt ook niets vergeten. Na een uur staat *Huismodel: klaar om te sturen* op *Niet klaar*, met de reden.
 
+**Batterij uit voor de winter (v0.14.1).** Per batterij is er een schakelaar *Batterij in gebruik*. Zet hem uit als je de batterij zelf uitzet: Home EMS meldt dan niet dat de sensoren weg zijn, ook niet de ontlaadgrens uit *Batterijreserve* als er geen andere batterij meer in gebruik is. De schakelaar zet de batterij zelf niet aan of uit. Geeft een uitgezette batterij toch vermogen door, dan telt dat gewoon mee. De batterij van de reserve heeft geen schakelaar, want die mag nooit ongemerkt wegvallen.
+
+**Seizoensadvies (v0.14.1).** Hooguit twee keer per jaar meldt Home EMS dat het tijd is om een batterij uit of weer aan te zetten. Het kijkt naar de zon die per dag overblijft om op te slaan (teruglevering plus wat de batterijen laadden, gemiddeld over 14 dagen): uitzetten in oktober–januari onder 3 kWh per dag, aanzetten in februari–augustus vanaf 5 kWh per dag. De melding verdwijnt als je *Batterij in gebruik* omzet. Hiervoor moeten de statistieken van het kostenoverzicht zijn ingesteld. Het advies telt alleen zon, niet het verdienen aan prijsverschillen. `sensor.home_ems_battery_battery_season_advice` (`fine`, `turn_on`, `turn_off`) kun je gebruiken voor een bericht op je telefoon.
+
 Een sensor die wel een waarde geeft maar blijft hangen op een oude, ziet de sensorwacht niet.
 
 | Entiteit | Betekenis |

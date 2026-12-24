@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
@@ -189,6 +190,7 @@ from .model_check import (
     readiness,
 )
 from .planner_model import ModelSettings, plan_with_model
+from .battery_season import TURN_ON, SeasonAdvice, solar_to_store
 from .watch import (
     CLEAR,
     MISSING,
@@ -199,6 +201,7 @@ from .watch import (
     OutageWatch,
     PowerSource,
     SensorWatch,
+    resting,
 )
 from .reserve import START as RESERVE_START, STOP as RESERVE_STOP
 from .reserve import Decision as ReserveDecision
@@ -213,6 +216,7 @@ STAT_ROLES = {
     "import_cost": OPT_STAT_IMPORT_COST, "export_revenue": OPT_STAT_EXPORT_REVENUE,
     "bat_in": OPT_STAT_BATTERY_IN, "bat_out": OPT_STAT_BATTERY_OUT,
 }
+BATTERY_SEASON_ID = f"{DOMAIN}_battery_season"
 # roles of the hourly statistics for the battery saving
 HOUR_ROLES = ("import", "export", "bat_in", "bat_out", "import_cost", "export_revenue")
 
@@ -311,6 +315,8 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         # v0.14: configured sensors that are gone, the source of the heat pump power, and
         # longer waits after writes that failed
         self.sensor_watch = SensorWatch()
+        self.batteries_off: set[str] = set()   # power sensors of batteries switched off
+        self.season_advice = SeasonAdvice()
         self.power_source = PowerSource()
         self.write_backoff = WriteBackoff()
         self._cost_settings: tuple[str, CostSettings | None] = ("", None)
@@ -399,6 +405,9 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             self.learner = HeatPumpLearner.from_dict(stored.get("learned"))
             # a charge in progress stays ours after a restart, so it is finished or stopped
             self.reserve = ReserveState.from_dict(stored.get("reserve"))
+            self.season_advice = SeasonAdvice.from_dict(stored.get("battery_season"))
+            # here and not in the switch: the first update comes before the switches are back
+            self.batteries_off = set(stored.get("batteries_off") or [])
             # an appliance that was waiting goes on waiting (its plug is still off)
             for name, since in (stored.get("appliances") or {}).items():
                 try:
@@ -419,6 +428,8 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             "at": dt_util.now().isoformat()},
             "executor": self.executor.to_dict(), "latch": self.run_latch.to_dict(),
             "learned": self.learner.to_dict(), "reserve": self.reserve.to_dict(),
+            "battery_season": self.season_advice.to_dict(),
+            "batteries_off": sorted(self.batteries_off),
             "appliances": {n: t.isoformat() for n, t in self.appliance_waiting.items()},
             "appliances_later": {n: t.isoformat() for n, t in self.appliance_later.items()}}
 
@@ -517,13 +528,17 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             battery_charge_w=self._battery_charge(),
         )
 
+    def battery_entities(self) -> list[str]:
+        """The configured battery power sensors, one per battery."""
+        entities = self.config_entry.data.get(CONF_BATTERY_POWER) or []
+        return [entities] if isinstance(entities, str) else list(entities)
+
     def _battery_charge(self) -> float:
-        """What the batteries charge now (W, + = charging, - = discharging); 0 without them."""
-        data = self.config_entry.data
-        entities = data.get(CONF_BATTERY_POWER) or []
-        entities = [entities] if isinstance(entities, str) else entities
-        known = [v for v in (self._power_state(e) for e in entities) if v is not None]
-        sign = 1.0 if data.get(CONF_BATTERY_CHARGE_POSITIVE, True) else -1.0
+        """What the batteries charge now (W, + = charging, - = discharging); 0 without them.
+        A battery marked as off still counts when it reports: measured power is real."""
+        known = [v for v in (self._power_state(e) for e in self.battery_entities())
+                 if v is not None]
+        sign = 1.0 if self.config_entry.data.get(CONF_BATTERY_CHARGE_POSITIVE, True) else -1.0
         return sign * sum(known)
 
     def _pv_power(self) -> float | None:
@@ -1005,6 +1020,80 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             out[key] = self._entities(key)
         return {key: entities for key, entities in out.items() if entities}
 
+    def reserve_battery(self) -> str | None:
+        """The battery power sensor on the same device as the reserve state of charge: the
+        battery the reserve guards. None without a reserve or when it cannot be told."""
+        registry = er.async_get(self.hass)
+        soc = registry.async_get(self.option(OPT_RESERVE_SOC) or "")
+        if soc is None or soc.device_id is None:
+            return None
+        return next((e for e in self.battery_entities()
+                     if (r := registry.async_get(e)) is not None
+                     and r.device_id == soc.device_id), None)
+
+    def battery_name(self, entity_id: str) -> str:
+        """The device name of a battery, else the name of its power sensor."""
+        entry = er.async_get(self.hass).async_get(entity_id)
+        if entry is not None and entry.device_id is not None:
+            device = dr.async_get(self.hass).async_get(entry.device_id)
+            if device is not None and (name := device.name_by_user or device.name):
+                return name
+        state = self.hass.states.get(entity_id)
+        return state.name if state is not None else entity_id
+
+    def set_battery_in_use(self, entity_id: str, in_use: bool) -> None:
+        """Switched off on purpose = no notice about its missing sensors (v0.14.1)."""
+        if in_use:
+            self.batteries_off.discard(entity_id)
+        else:
+            self.batteries_off.add(entity_id)
+        had = self.season_advice.state
+        self.season_advice.settle(self.seasonal_batteries(), dt_util.now().date())
+        if had != self.season_advice.state:
+            persistent_notification.async_dismiss(self.hass, BATTERY_SEASON_ID)
+        self._store.async_delay_save(self._stored, SAVE_DELAY)
+        self.async_update_listeners()
+
+    def seasonal_batteries(self) -> dict[str, bool]:
+        """Every battery that may be switched off for the winter: is it in use?"""
+        reserve = self.reserve_battery()
+        return {e: e not in self.batteries_off for e in self.battery_entities() if e != reserve}
+
+    def _advise_battery_season(self, days: dict[date, Usage], now: datetime) -> None:
+        """Twice a year: time to switch a battery off, or on again (see battery_season)."""
+        had = self.season_advice.state
+        new = self.season_advice.update(self.seasonal_batteries(),
+                                        solar_to_store(days, now.date()), now.date())
+        if had != self.season_advice.state:
+            self._store.async_delay_save(self._stored, SAVE_DELAY)
+            if not new:   # out of season
+                persistent_notification.async_dismiss(self.hass, BATTERY_SEASON_ID)
+        if not new:
+            return
+        names = ", ".join(self.battery_name(e) for e in new)
+        surplus = self.season_advice.surplus
+        if self.season_advice.state == TURN_ON:
+            en = (f"Time to switch on: **{names}**. Over the last two weeks there was {surplus:.1f} "
+                  "kWh of solar a day to store. Switch the battery on, then turn on its switch "
+                  "*Battery in use*.")
+            nl = (f"Tijd om aan te zetten: **{names}**. De laatste twee weken was er {surplus:.1f} "
+                  "kWh zon per dag om op te slaan. Zet de batterij aan en daarna de schakelaar "
+                  "*Batterij in gebruik*.")
+        else:
+            en = (f"Time to switch off for the winter: **{names}**. Over the last two weeks there "
+                  f"was only {surplus:.1f} kWh of solar a day to store. Turn off its switch "
+                  "*Battery in use*, then switch the battery off.")
+            nl = (f"Tijd om uit te zetten voor de winter: **{names}**. De laatste twee weken was "
+                  f"er maar {surplus:.1f} kWh zon per dag om op te slaan. Zet de schakelaar "
+                  "*Batterij in gebruik* uit en daarna de batterij zelf.")
+        persistent_notification.async_create(
+            self.hass, f"{en}\n\n---\n\n{nl}",
+            title="Home EMS: battery / batterij", notification_id=BATTERY_SEASON_ID)
+
+    def _resting(self) -> set[str]:
+        return resting(self.battery_entities(), self.batteries_off, self.reserve_battery(),
+                       self._entities(OPT_RESERVE_HOLD))
+
     def _sensor_problem(self, key: str, entity_id: str) -> str | None:
         """What is wrong with a configured entity now, None if it gives a usable value."""
         state = self.hass.states.get(entity_id)
@@ -1032,8 +1121,9 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         """One notification with every configured sensor that has been gone for a while. It
         ends by itself; without this Home EMS steers on on half the picture unnoticed."""
         sources = self._watched_sensors()
+        off = self._resting()
         found = {e: self._sensor_problem(key, e) for key, entities in sources.items()
-                 for e in entities}
+                 for e in entities if e not in off}
         slow = {e: PV_ALERT for e in sources.get(OPT_PV_POWER, [])}
         if not self.sensor_watch.update(found, now, slow):
             return
@@ -1064,6 +1154,7 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         """For the sensor "Sensor problem": the problems now, and every watched sensor."""
         sources = self._watched_sensors()
         watch = self.sensor_watch
+        off = self._resting()
 
         def since(entity: str) -> str | None:
             return self._minute(watch.since(entity))
@@ -1074,9 +1165,10 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             "problems": [{"entity": e, "used_for": key, "problem": watch.problems[e],
                           "since": since(e)}
                          for key, entities in sources.items() for e in entities
-                         if e in watch.problems],
+                         if e in watch.problems and e not in off],
             "heat_pump_power_source": self.power_source.source,
-            "sensors": {key: {e: watch.problems.get(e, "ok") for e in entities}
+            "sensors": {key: {e: "switched_off" if e in off else watch.problems.get(e, "ok")
+                              for e in entities}
                         for key, entities in sources.items()},
             # only shown: the history of a sensor that was removed on purpose still counts
             "statistics_without_sensor": stats,
@@ -1454,6 +1546,7 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         if not days:
             self.overview, self.overview_status = [], OVERVIEW_NO_DATA
             return
+        self._advise_battery_season(days, now)
         self.overview = build_overview(days, now.date(), settings)
         self.overview_status = OVERVIEW_OK
         folder = options.get(OPT_EXPORT_DIR)

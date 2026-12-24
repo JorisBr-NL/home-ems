@@ -21,7 +21,7 @@ DEVICE_GROUPS: dict[str, frozenset[str]] = {
     "solar": frozenset({
         "pv_surplus", "pv_curtail", "appliance_start", "negative_price_export_today",
     }),
-    "battery": frozenset({"battery_reserve_status", "battery_reserve"}),
+    "battery": frozenset({"battery_reserve_status", "battery_reserve", "battery_season"}),
     "overview": frozenset({
         "overview_status", "year_cost_expected", "settlement_expected",
         "month_cost_expected", "own_use_year", "year_use_expected",
@@ -40,6 +40,8 @@ def device_group(key: str) -> str | None:
     """The sub-device of an entity key, None for the main device."""
     if key.startswith("appliance_wait_"):
         return "solar"
+    if key.startswith("battery_in_use_"):
+        return "battery"
     return next((group for group, keys in DEVICE_GROUPS.items() if key in keys), None)
 
 
