@@ -10,11 +10,13 @@ Observation mode: the plan is only shown, nothing is switched.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 QUARTER = timedelta(minutes=15)
+FLAT_PRICE = 0.25  # stand-in price per kWh for a fixed tariff whose price is not known
 
 
 @dataclass(frozen=True)
@@ -173,6 +175,28 @@ def build_slots(price_rows: list[dict], solar_hours: list[dict] | None = None,
                           forecast=bool(row.get("forecast")), pv_kw=pv.get(hour, 0.0),
                           temp=temps.get(hour, fallback_temp)))
     return slots
+
+
+def apply_fixed_tariff(slots: list[Slot], fixed: Callable[[datetime], bool],
+                       price: Callable[[datetime], tuple[float, float] | None] | None = None
+                       ) -> list[Slot]:
+    """Give the quarters under a fixed tariff one price (v0.14: decided per quarter, so on
+    the last day before a dynamic contract the plan sees the flat price today and the real
+    prices from the first day of the contract on).
+
+    `price(moment)` gives the purchase price and the value of exported solar of the fixed
+    contract, None when they are not known. Then the quarters get the average price of the
+    dynamic quarters in the plan, so neither side looks cheaper, or FLAT_PRICE without any."""
+    marked = [(s, fixed(s.start)) for s in slots]
+    dynamic = [s.price for s, is_fixed in marked if not is_fixed]
+    flat = sum(dynamic) / len(dynamic) if dynamic else FLAT_PRICE
+    out: list[Slot] = []
+    for slot, is_fixed in marked:
+        if is_fixed:
+            buy, sell = (price(slot.start) if price else None) or (flat, flat)
+            slot = replace(slot, price=buy, market=sell, forecast=False)
+        out.append(slot)
+    return out
 
 
 def interpolate(points: tuple[tuple[float, float], ...], temp: float) -> float:

@@ -32,7 +32,7 @@ DEVICE_GROUPS: dict[str, frozenset[str]] = {
 DIAGNOSTIC_KEYS = frozenset({
     "runs_today", "short_runs_today", "unadvised_starts_today", "setpoint_writes_today",
     "advised_run_minutes_today", "running_minutes_today", "pv_running_minutes_today",
-    "run_advised", "model_learned_hours",
+    "run_advised", "model_learned_hours", "sensor_problem",
 })
 
 

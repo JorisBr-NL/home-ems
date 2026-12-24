@@ -29,6 +29,7 @@ from .const import (
     CONF_FLOW_TEMPERATURE,
     CONF_GRID_POWER,
     CONF_HEAT_PUMP_POWER,
+    CONF_HEAT_PUMP_POWER_BACKUP,
     CONF_KITCHEN_CLIMATE,
     CONF_LIVING_CLIMATE,
     CONF_OUTSIDE_TEMPERATURE,
@@ -74,6 +75,9 @@ from .const import (
     OPT_RESERVE_START,
     OPT_RESERVE_STOP,
     OPT_RESERVE_TARGET_ENTITY,
+    RESERVE_ENTITIES,
+    OPT_HEAT_BASE,
+    OPT_HEAT_PER_DH,
     OPT_HEAT_RATE,
     OPT_HEAT_RATE_SLOPE,
     OPT_LIVING_MIN,
@@ -132,7 +136,14 @@ from .appliance_control import (
 from .appliances import Appliance, StartAdvice, best_start, parse_appliances
 from .bedrooms import Bedroom, BedroomSettings, RoomTarget, parse_rooms, room_targets
 from .curtail import CurtailAdvice, CurtailState, advise as curtail_advise
-from .executor import Action, ExecutorSettings, ExecutorState, action_is_retry, step
+from .executor import (
+    Action,
+    ExecutorSettings,
+    ExecutorState,
+    WriteBackoff,
+    action_is_retry,
+    step,
+)
 from .model import (
     PV_START_WINDOW,
     Evaluation,
@@ -147,6 +158,7 @@ from .model import (
     pv_forecast_ok,
 )
 from .overview import (
+    CostSettings,
     Hour,
     Usage,
     battery_day_savings,
@@ -158,7 +170,16 @@ from .overview import (
     parse_settings,
     years_csv,
 )
-from .planner import QUARTER, Plan, PlannerSettings, Slot, build_slots, hour_of, plan
+from .planner import (
+    QUARTER,
+    Plan,
+    PlannerSettings,
+    Slot,
+    apply_fixed_tariff,
+    build_slots,
+    hour_of,
+    plan,
+)
 from .learn import HeatPumpLearner, bucket
 from .model_check import (
     PredictionLog,
@@ -168,7 +189,17 @@ from .model_check import (
     readiness,
 )
 from .planner_model import ModelSettings, plan_with_model
-from .watch import CLEAR, RAISE, DemandWatch, OutageWatch
+from .watch import (
+    CLEAR,
+    MISSING,
+    NO_VALUE,
+    RAISE,
+    UNAVAILABLE,
+    DemandWatch,
+    OutageWatch,
+    PowerSource,
+    SensorWatch,
+)
 from .reserve import START as RESERVE_START, STOP as RESERVE_STOP
 from .reserve import Decision as ReserveDecision
 from .reserve import ReserveSettings, ReserveState, decide as reserve_decide, valid as reserve_valid
@@ -210,10 +241,20 @@ STORAGE_VERSION = 1
 RUN_SOURCES = ("comfort_min", "floor", "minimum", "keep_running", "planner", "pv", "to_top")
 SAVE_DELAY = 60  # seconds
 BOOST_KEEP = timedelta(minutes=15)  # a boost older than this is not taken back after a restart
-FLAT_PRICE = 0.25  # stand-in price per kWh while the tariff is fixed (only the COP then decides)
+PV_ALERT = timedelta(hours=2)  # inverters start late on a dark morning: report them later
 LATCH_GRACE = timedelta(minutes=10)  # a gap in the heat pump power this short is still a run
 DAY_JOIN = timedelta(minutes=45)  # this close to the end of the night a run gets the day top
 PRE_DAY = timedelta(hours=2, minutes=30)  # a night run this close to the end of the night gets the day top
+
+# settings whose entity must give a number (the others: any state, or checked apart)
+NUMERIC_SOURCES = frozenset({
+    CONF_HEAT_PUMP_POWER, CONF_HEAT_PUMP_POWER_BACKUP, CONF_HEAT_OUTPUT, CONF_FLOW_TEMPERATURE,
+    CONF_FLOW_RATE, CONF_GRID_POWER, CONF_OUTSIDE_TEMPERATURE, CONF_BATTERY_POWER, OPT_GAS_ENTITY,
+    OPT_PV_POWER, OPT_RESERVE_SOC, OPT_RESERVE_GRID, OPT_RESERVE_HOLD, OPT_RESERVE_POWER_ENTITY,
+    OPT_RESERVE_TARGET_ENTITY})
+PROBLEM_EN = {MISSING: "does not exist", UNAVAILABLE: "unavailable", NO_VALUE: "no usable value"}
+PROBLEM_NL = {MISSING: "bestaat niet", UNAVAILABLE: "niet beschikbaar",
+              NO_VALUE: "geen bruikbare waarde"}
 
 type HomeEmsConfigEntry = ConfigEntry[HomeEmsCoordinator]
 
@@ -267,6 +308,12 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         self._learned_at: datetime | None = None
         self.outage_watch = OutageWatch()
         self.demand_watch = DemandWatch()
+        # v0.14: configured sensors that are gone, the source of the heat pump power, and
+        # longer waits after writes that failed
+        self.sensor_watch = SensorWatch()
+        self.power_source = PowerSource()
+        self.write_backoff = WriteBackoff()
+        self._cost_settings: tuple[str, CostSettings | None] = ("", None)
         self._pv_hold: bool | None = None
         self.model_plan: Plan | None = None
         # checks on the model planner before it steers (v0.12.2)
@@ -327,6 +374,8 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             tz=dt_util.get_default_time_zone(),
             capacity_kwh_k=float(self.option(OPT_CAPACITY)),
             target_temp=float(self.option(OPT_COMFORT_SETPOINT)),
+            heat_per_dh=float(self.option(OPT_HEAT_PER_DH)),
+            heat_base_kwh_day=float(self.option(OPT_HEAT_BASE)),
             heat_rate_kw=float(self.option(OPT_HEAT_RATE)),
             heat_rate_slope=float(self.option(OPT_HEAT_RATE_SLOPE)),
             gas_price_m3=self._float_state(self.option(OPT_GAS_ENTITY)),
@@ -337,6 +386,10 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
 
     async def _async_setup(self) -> None:
         """Restore run state and day counters from the previous run of HA."""
+        # the watches start afresh after a reload (for example when another sensor was
+        # chosen), so a notice from before it would never be taken back
+        for name in ("sensor_problem", "thermostat_unreachable", "no_heat_demand"):
+            persistent_notification.async_dismiss(self.hass, f"{DOMAIN}_{name}")
         stored = await self._store.async_load()
         if stored:
             now = dt_util.now()
@@ -432,13 +485,17 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         value = state.attributes.get("current_temperature")
         return float(value) if value is not None else None
 
-    def _heat_pump_power(self) -> float | None:
-        values = [
-            self._power_state(entity_id)
-            for entity_id in self.config_entry.data.get(CONF_HEAT_PUMP_POWER, [])
-        ]
-        known = [v for v in values if v is not None]
-        return sum(known) if known else None
+    def _heat_pump_power(self, now: datetime) -> float | None:
+        """The electrical power of the heat pump, from the backup sensors (for example the
+        local ones) while the main sensors (for example from a cloud) do not all report."""
+        data = self.config_entry.data
+        before = self.power_source.source
+        power = self.power_source.pick(
+            [self._power_state(e) for e in data.get(CONF_HEAT_PUMP_POWER) or []],
+            [self._power_state(e) for e in data.get(CONF_HEAT_PUMP_POWER_BACKUP) or []], now)
+        if self.power_source.source != before:
+            _LOGGER.info("Heat pump power now from the %s sensors", self.power_source.source)
+        return power
 
     def read_inputs(self, now: datetime) -> Inputs:
         data = self.config_entry.data
@@ -447,7 +504,7 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         today = price_state.attributes.get("today", []) if price_state else []
         price_now, day_prices = prices_today(today, now)
         return Inputs(
-            heat_pump_power_w=self._heat_pump_power(),
+            heat_pump_power_w=self._heat_pump_power(now),
             flow_temp=self._float_state(data.get(CONF_FLOW_TEMPERATURE)),
             living_temp=self._climate_temperature(data.get(CONF_LIVING_CLIMATE)),
             grid_power_w=self._power_state(data.get(CONF_GRID_POWER)),
@@ -540,7 +597,13 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         except Exception:  # appliances must never stop the rest of the EMS
             _LOGGER.exception("Could not run the appliances")
         self._watch_demand(now, evaluation.heat_pump_running, inputs.living_temp)
-        self._learn(now, evaluation.heat_pump_running, inputs.heat_pump_power_w)
+        # a sum with a sensor missing would teach a far too high COP
+        self._learn(now, evaluation.heat_pump_running,
+                    inputs.heat_pump_power_w if self.power_source.complete else None)
+        try:
+            self._watch_sensors(now)
+        except Exception:  # watching must never stop the rest of the EMS
+            _LOGGER.exception("Could not check the configured sensors")
         self.prediction_log.compare(now, inputs.living_temp)
         return evaluation
 
@@ -906,7 +969,10 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
         """True when the thermostat can be written now. An outage (also one that comes and
         goes) gives one notification, which ends after 30 minutes without a break."""
         reachable = self._thermostat_reachable()
-        event = self.outage_watch.update(reachable, now, armed=self.control)
+        # writes that keep failing count as an outage too: Home Assistant may still show the
+        # thermostat while it does not take anything
+        event = self.outage_watch.update(reachable and not self.write_backoff.failures, now,
+                                         armed=self.control)
         notification_id = f"{DOMAIN}_thermostat_unreachable"
         if event == RAISE:
             persistent_notification.async_create(
@@ -922,20 +988,120 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             persistent_notification.async_dismiss(self.hass, notification_id)
         return reachable
 
-    def model_night_hours(self, early_only: bool = True) -> float | None:
+    # ------------------------------------------------------------ sensor watch (v0.14)
+
+    def _watched_sensors(self) -> dict[str, list[str]]:
+        """What Home EMS reads to steer, per setting. Not the living room thermostat (it has
+        its own notice) and not the energy statistics (see `sensor_overview`)."""
+        data = self.config_entry.data
+        out: dict[str, list[str]] = {}
+        for key in (CONF_HEAT_PUMP_POWER, CONF_HEAT_PUMP_POWER_BACKUP, CONF_HEAT_OUTPUT,
+                    CONF_FLOW_TEMPERATURE, CONF_FLOW_RATE, CONF_GRID_POWER,
+                    CONF_OUTSIDE_TEMPERATURE, CONF_BATTERY_POWER, CONF_KITCHEN_CLIMATE):
+            value = data.get(key) or []
+            out[key] = [value] if isinstance(value, str) else list(value)
+        for key in (OPT_PRICE_ENTITY, OPT_SOLAR_ENTITY, OPT_WEATHER_ENTITY, OPT_GAS_ENTITY,
+                    OPT_PV_POWER, *RESERVE_ENTITIES):
+            out[key] = self._entities(key)
+        return {key: entities for key, entities in out.items() if entities}
+
+    def _sensor_problem(self, key: str, entity_id: str) -> str | None:
+        """What is wrong with a configured entity now, None if it gives a usable value."""
+        state = self.hass.states.get(entity_id)
+        if state is None:
+            return MISSING
+        if state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            # an inverter may sleep when it is dark
+            dark = key == OPT_PV_POWER and self._sun_is_down()
+            return None if dark else UNAVAILABLE
+        if key == CONF_KITCHEN_CLIMATE:
+            usable = self._climate_temperature(entity_id) is not None
+        elif key == OPT_PRICE_ENTITY:
+            usable = bool(state.attributes.get("prices"))
+        elif key in NUMERIC_SOURCES:
+            usable = self._float_state(entity_id) is not None
+        else:
+            usable = True
+        return None if usable else NO_VALUE
+
+    def _sun_is_down(self) -> bool:
+        sun = self.hass.states.get("sun.sun")
+        return sun is not None and sun.state == "below_horizon"
+
+    def _watch_sensors(self, now: datetime) -> None:
+        """One notification with every configured sensor that has been gone for a while. It
+        ends by itself; without this Home EMS steers on on half the picture unnoticed."""
+        sources = self._watched_sensors()
+        found = {e: self._sensor_problem(key, e) for key, entities in sources.items()
+                 for e in entities}
+        slow = {e: PV_ALERT for e in sources.get(OPT_PV_POWER, [])}
+        if not self.sensor_watch.update(found, now, slow):
+            return
+        notification_id = f"{DOMAIN}_sensor_problem"
+        reported = self.sensor_watch.reported
+        if not reported:
+            persistent_notification.async_dismiss(self.hass, notification_id)
+            return
+        _LOGGER.warning("Configured sensors without a value: %s", ", ".join(sorted(reported)))
+        used: dict[str, str] = {}
+        for key, entities in sources.items():
+            for e in entities:
+                used.setdefault(e, key)   # used twice: the first setting
+        en = "\n".join(f"- `{e}` ({used[e]}): {PROBLEM_EN[p]}" for e, p in sorted(reported.items()))
+        nl = "\n".join(f"- `{e}` ({used[e]}): {PROBLEM_NL[p]}" for e, p in sorted(reported.items()))
+        persistent_notification.async_create(
+            self.hass,
+            "Home EMS gets nothing from sensors it is set to use, so it works with less "
+            f"information:\n{en}\n\nChoose another sensor under *Reconfigure* or *Configure* if "
+            "the name has changed. This notice goes away by itself.\n\n---\n\n"
+            "Home EMS krijgt niets van sensoren die zijn ingesteld en werkt dus met minder "
+            f"informatie:\n{nl}\n\nKies een andere sensor onder *Opnieuw configureren* of "
+            "*Configureren* als de naam is veranderd. Deze melding verdwijnt vanzelf.",
+            title="Home EMS: sensor problem / sensorprobleem",
+            notification_id=notification_id)
+
+    def sensor_overview(self) -> dict[str, Any]:
+        """For the sensor "Sensor problem": the problems now, and every watched sensor."""
+        sources = self._watched_sensors()
+        watch = self.sensor_watch
+
+        def since(entity: str) -> str | None:
+            return self._minute(watch.since(entity))
+
+        stats = sorted({i for key in STAT_ROLES.values() for i in self._stat_ids(key)
+                        if i.startswith("sensor.") and self.hass.states.get(i) is None})
+        return {
+            "problems": [{"entity": e, "used_for": key, "problem": watch.problems[e],
+                          "since": since(e)}
+                         for key, entities in sources.items() for e in entities
+                         if e in watch.problems],
+            "heat_pump_power_source": self.power_source.source,
+            "sensors": {key: {e: watch.problems.get(e, "ok") for e in entities}
+                        for key, entities in sources.items()},
+            # only shown: the history of a sensor that was removed on purpose still counts
+            "statistics_without_sensor": stats,
+        }
+
+    def model_night_hours(self, early_only: bool = True, fixed_only: bool = False
+                          ) -> float | None:
         """Hours of runs the model planner has planned in the night window; by default only
-        the runs that start while the predicted room is still above the night minimum."""
+        the runs that start while the predicted room is still above the night minimum.
+        `fixed_only`: only nights under the fixed tariff (v0.14)."""
         if self.model_plan is None:
             return None
+
+        def night(moment: datetime) -> bool:
+            return self.night_now(moment) and (not fixed_only or self.fixed_tariff(moment))
+
         if not early_only:
-            return night_run_hours(self.model_plan.runs, self.night_now)
+            return night_run_hours(self.model_plan.runs, night)
         predicted = {t: temp for t, temp in self.model_plan.predicted}
 
         def at(moment: datetime) -> float | None:
             return predicted.get(moment.replace(minute=moment.minute - moment.minute % 15,
                                                 second=0, microsecond=0))
 
-        return early_night_run_hours(self.model_plan.runs, self.night_now, at,
+        return early_night_run_hours(self.model_plan.runs, night, at,
                                      lambda moment: self.limits(moment)[0])
 
     def learned_now(self) -> dict[str, Any] | None:
@@ -954,8 +1120,9 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
     def model_readiness(self) -> Readiness:
         """Is the planner with the house model ready to steer? (see model_check)"""
         learned = self.learned_now()
-        return readiness(self.prediction_log, self.model_night_hours(), self.fixed_tariff(),
-                         learned["hours"] if learned else None, self.learner.min_hours)
+        return readiness(self.prediction_log, self.model_night_hours(fixed_only=True),
+                         self.fixed_tariff(), learned["hours"] if learned else None,
+                         self.learner.min_hours, self.learner.silent_for(dt_util.now()))
 
     def _learn(self, now: datetime, running: bool | None, el_w: float | None) -> None:
         """Learn COP and heat per outdoor temperature from the heat output sensor."""
@@ -999,6 +1166,11 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             # first cycle after it is back writes the target at once
             if self.control:
                 self.action = Action(None, "error", "thermostat unreachable")
+            self.write_backoff.reset()
+            return
+        if self.control and self.write_backoff.waiting(now):
+            self.action = Action(None, "error", "the thermostat does not take writes: next try at "
+                                 f"{dt_util.as_local(self.write_backoff.next_try):%H:%M}")
             return
         current = self.current_setpoint()
         living = self._climate_temperature(self.config_entry.data.get(CONF_LIVING_CLIMATE))
@@ -1007,6 +1179,7 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
                       current, now, self.control, self.executor_settings(), living)
         if action.write is not None:
             if await self._async_write(action.write):
+                self.write_backoff.reset()
                 self.executor.record_write(action.write, target.source, now,
                                            steering=action.status != "fallback",
                                            before=before,
@@ -1016,7 +1189,10 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
                 # thermostat: when it is taken back, it comes off the setpoint again
                 self._prev_raised = target.boost_k if action.status != "fallback" else 0.0
             else:
+                self.write_backoff.failed(now)
                 action = Action(None, "error", f"could not write {action.write} C")
+        else:
+            self.write_backoff.reset()   # nothing to write (any more)
         self.action = action
 
     async def _async_write(self, setpoint: float) -> bool:
@@ -1026,7 +1202,9 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
                 "climate", "set_temperature", {"entity_id": entity_id, "temperature": setpoint},
                 blocking=True)
         except HomeAssistantError as err:
-            _LOGGER.warning("Could not set %s to %s C: %s", entity_id, setpoint, err)
+            # once per outage: the tries after it would fill the log
+            level = logging.DEBUG if self.write_backoff.failures else logging.WARNING
+            _LOGGER.log(level, "Could not set %s to %s C: %s", entity_id, setpoint, err)
             return False
         _LOGGER.info("Home EMS set %s to %s C", entity_id, setpoint)
         return True
@@ -1375,8 +1553,25 @@ class HomeEmsCoordinator(DataUpdateCoordinator[Evaluation]):
             self._temps,
             self._float_state(self.config_entry.data.get(CONF_OUTSIDE_TEMPERATURE)),
         )
-        if self.fixed_tariff():
-            # fixed tariff: every quarter costs the same and solar is worth the same, so the
-            # cost per kWh heat only depends on the COP (the warmest hours are the cheapest)
-            slots = [replace(s, price=FLAT_PRICE, market=FLAT_PRICE, forecast=False) for s in slots]
-        return slots
+        # fixed tariff: every quarter costs the same, so the cost per kWh heat only depends on
+        # the COP (the warmest hours are the cheapest) and on solar surplus. Per quarter: on
+        # the last day of the contract the plan already has the prices of the next one
+        return apply_fixed_tariff(slots, self.fixed_tariff, self._fixed_price)
+
+    def _fixed_price(self, moment: datetime) -> tuple[float, float] | None:
+        """Purchase price and value of exported solar of the fixed contract on that day, from
+        the contracts in the cost settings; None when they are not there."""
+        raw = self.config_entry.options.get(OPT_COST_SETTINGS) or ""
+        if self._cost_settings[0] != raw:
+            try:
+                parsed = parse_settings(yaml.safe_load(raw) or {})
+            except (yaml.YAMLError, ValueError):
+                parsed = None   # the overview reports invalid settings
+            self._cost_settings = (raw, parsed)
+        settings = self._cost_settings[1]
+        day = dt_util.as_local(moment).date()
+        contract = settings.contract(day) if settings else None
+        if contract is None or contract.dynamic or contract.import_price <= 0:
+            return None
+        netting = day <= settings.net_metering_until
+        return contract.import_price, contract.import_price if netting else contract.export_price

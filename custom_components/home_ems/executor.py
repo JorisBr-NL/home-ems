@@ -19,6 +19,8 @@ Safety rules:
   start is written for `flap_hold` after that stop, unless the house needs it (comfort
   minimum, floor, living room minimum). A safety net for rules that would contradict
   each other: the heat pump never starts and stops every few minutes.
+- A write that fails (v0.14) is tried again after 1, 2, 4, 8 and then every 15 minutes
+  (`WriteBackoff`), not every minute.
 """
 from __future__ import annotations
 
@@ -105,6 +107,28 @@ class ExecutorState:
                    before=data.get("before"), retries=int(data.get("retries") or 0),
                    demand=data.get("demand"), last_start=parse(data.get("last_start")),
                    last_stop=parse(data.get("last_stop")))
+
+
+@dataclass
+class WriteBackoff:
+    """Longer and longer waits after writes that failed; a success starts over."""
+
+    first: timedelta = timedelta(minutes=1)
+    longest: timedelta = timedelta(minutes=15)
+    failures: int = 0
+    next_try: datetime | None = None
+
+    def failed(self, now: datetime) -> None:
+        # the exponent is capped: after a long outage 2**failures would overflow
+        self.next_try = now + min(self.longest, self.first * 2 ** min(self.failures, 10))
+        self.failures += 1
+
+    def reset(self) -> None:
+        self.failures, self.next_try = 0, None
+
+    def waiting(self, now: datetime) -> bool:
+        # a few seconds of slack: the updates come about a minute apart, not exactly
+        return self.next_try is not None and now < self.next_try - timedelta(seconds=5)
 
 
 def _same(a: float | None, b: float | None) -> bool:

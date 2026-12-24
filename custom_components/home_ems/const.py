@@ -11,6 +11,7 @@ UPDATE_INTERVAL = timedelta(minutes=1)
 CONF_LIVING_CLIMATE = "living_climate"
 CONF_KITCHEN_CLIMATE = "kitchen_climate"
 CONF_HEAT_PUMP_POWER = "heat_pump_power"
+CONF_HEAT_PUMP_POWER_BACKUP = "heat_pump_power_backup"   # used while the main ones are gone (v0.14)
 CONF_FLOW_TEMPERATURE = "flow_temperature"
 CONF_FLOW_RATE = "flow_rate"
 CONF_GRID_POWER = "grid_power"
@@ -47,6 +48,8 @@ OPT_OFF_MARGIN = "off_margin_k"         # off level = living_min - this (tado sa
 OPT_START_BAND = "start_band_k"         # a planned run starts only this far below the top
 OPT_HEAT_RATE = "heat_rate_kw"          # heat per run-hour at 0 C outside (planner)
 OPT_HEAT_RATE_SLOPE = "heat_rate_slope"  # kW less per degree warmer outside
+OPT_HEAT_PER_DH = "heat_per_dh"          # v0.14: heat need per degree-hour (18 C base)
+OPT_HEAT_BASE = "heat_base_kwh_day"      # ... and per day (negative: sun, people, appliances)
 OPT_NIGHT_CEILING = "night_ceiling"     # run ceiling at night (°C), 0 = off
 OPT_NIGHT_START = "night_start"         # night window start (local time)
 OPT_NIGHT_END = "night_end"             # night window end (local time)
@@ -75,6 +78,8 @@ OPTION_DEFAULTS = {
     OPT_START_BAND: 0.3,
     OPT_HEAT_RATE: 2.9,
     OPT_HEAT_RATE_SLOPE: 0.0,
+    OPT_HEAT_PER_DH: 0.217,
+    OPT_HEAT_BASE: -5.3,
     OPT_NIGHT_CEILING: 0.0,
     OPT_NIGHT_START: "23:00:00",
     OPT_NIGHT_END: "06:00:00",
