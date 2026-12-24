@@ -60,3 +60,30 @@ def test_planner_uses_learned_points():
     assert planner.cop_at(-5.0, ps) == 3.0                     # flat beyond the points
     assert abs(planner.heat_rate_at(5.0, ps) - 4.75) < 1e-9
     assert planner.cop_at(5.0, planner.PlannerSettings()) == 3.5 + 0.15 * 5    # formula without
+
+
+def test_nothing_is_forgotten_while_a_measurement_is_missing():
+    lr = learn.HeatPumpLearner(half_life=timedelta(days=14))
+    run(lr, 5.0, 4000, 1000, 4)
+    hours = lr.buckets[2].hours
+    gone = T0 + timedelta(hours=4)
+    for m in range(0, 8 * 24 * 60, 5):                       # eight days without heat output
+        lr.add(5.0, None, 1000, True, 5, gone + timedelta(minutes=m))
+    assert lr.paused and abs(lr.buckets[2].hours - hours) < 0.01
+    back = gone + timedelta(days=8)
+    assert lr.silent_for(back) > timedelta(days=7)
+    lr.add(5.0, 4000, 1000, False, 1, back)
+    assert not lr.paused and lr.silent_for(back) == timedelta(0)
+    assert abs(lr.buckets[2].hours - hours) < 0.01
+    lr.add(5.0, 0, 0, False, 1, back + timedelta(days=14))   # measuring again: it fades again
+    assert abs(lr.buckets[2].hours - hours / 2) < 0.05
+
+
+def test_pause_survives_a_restart_and_older_data_loads():
+    lr = learn.HeatPumpLearner()
+    run(lr, 5.0, 4000, 1000, 1)
+    lr.add(None, 4000, 1000, True, 1, T0 + timedelta(hours=1))
+    again = learn.HeatPumpLearner.from_dict(lr.to_dict())
+    assert again.paused and again.last_measured == lr.last_measured
+    old = {k: v for k, v in lr.to_dict().items() if k in ("decayed", "buckets")}
+    assert learn.HeatPumpLearner.from_dict(old).last_measured == lr.decayed

@@ -112,3 +112,11 @@ def test_only_night_runs_above_the_night_minimum_count():
     assert mc.early_night_run_hours(runs, night, temps.get, lower) == 1.0
     # without a prediction for the start the run is not counted
     assert mc.early_night_run_hours(runs, night, lambda t: None, lower) == 0.0
+
+
+def test_not_ready_while_the_heat_measurement_is_away():
+    good = _good_log()
+    short = mc.readiness(good, 0.0, True, 5.0, 3.0, timedelta(minutes=10))
+    assert short.state == mc.READY                     # a short dropout does not matter
+    r = mc.readiness(good, 0.0, True, 5.0, 3.0, timedelta(hours=30))
+    assert r.state == mc.NOT_READY and "30 h" in r.reasons[0]

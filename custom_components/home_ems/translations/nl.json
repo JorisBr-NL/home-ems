@@ -8,6 +8,7 @@
           "living_climate": "Thermostaat woonkamer (master)",
           "kitchen_climate": "Thermostaat keuken",
           "heat_pump_power": "Elektrisch vermogen warmtepomp (een of meer sensoren)",
+          "heat_pump_power_backup": "Elektrisch vermogen warmtepomp, reserve (optioneel; telt als de sensoren hierboven niets geven)",
           "flow_temperature": "Flowmetertemperatuur (vloerwater)",
           "flow_rate": "Debiet flowmeter",
           "grid_power": "Netvermogen (positief = afname, negatief = teruglevering)",
@@ -25,6 +26,7 @@
           "living_climate": "Thermostaat woonkamer (master)",
           "kitchen_climate": "Thermostaat keuken",
           "heat_pump_power": "Elektrisch vermogen warmtepomp (een of meer sensoren)",
+          "heat_pump_power_backup": "Elektrisch vermogen warmtepomp, reserve (optioneel; telt als de sensoren hierboven niets geven)",
           "flow_temperature": "Flowmetertemperatuur (vloerwater)",
           "flow_rate": "Debiet flowmeter",
           "grid_power": "Netvermogen (positief = afname, negatief = teruglevering)",
@@ -68,6 +70,9 @@
       },
       "price_peak": {
         "name": "Prijspiek"
+      },
+      "sensor_problem": {
+        "name": "Sensorprobleem"
       }
     },
     "sensor": {
@@ -334,12 +339,16 @@
             "data": {
               "heat_rate_kw": "Warmte per run-uur bij 0 °C buiten",
               "heat_rate_slope": "Warmte per run-uur: minder per °C warmer",
+              "heat_per_dh": "Warmtevraag per graaduur",
+              "heat_base_kwh_day": "Warmtevraag: vast deel per dag",
               "capacity_kwh_k": "Warmtecapaciteit van het huis",
               "base_load_kw": "Basisverbruik van het huis"
             },
             "data_description": {
               "heat_rate_kw": "Warmte die de warmtepomp levert als hij draait, bij 0 °C buiten (gemeten Quatt Duo: ongeveer 7,0 kW).",
               "heat_rate_slope": "Hoeveel minder warmte per graad warmer buiten (gemeten: ongeveer 0,4 kW per °C). 0 = bij elke temperatuur gelijk.",
+              "heat_per_dh": "Warmte die het huis per uur verliest per °C dat het buiten kouder is dan 18 °C. Voorbeeld: 0,25 = 6 kWh per dag per °C.",
+              "heat_base_kwh_day": "Telt op bij de graaduren, per dag. Negatief: gratis warmte van zon, mensen en apparaten. Haal beide uit een rechte lijn door je warmte per dag tegen de graaduren.",
               "capacity_kwh_k": "Opgeslagen warmte per graad kamertemperatuur. Een kamer boven het doel verlaagt de behoefte, eronder verhoogt hem.",
               "base_load_kw": "Verbruik van het huis naast de warmtepomp, voor de zonverwachting."
             }

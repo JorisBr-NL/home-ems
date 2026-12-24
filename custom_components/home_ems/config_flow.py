@@ -24,6 +24,7 @@ from .const import (
     CONF_FLOW_TEMPERATURE,
     CONF_GRID_POWER,
     CONF_HEAT_PUMP_POWER,
+    CONF_HEAT_PUMP_POWER_BACKUP,
     CONF_KITCHEN_CLIMATE,
     CONF_LIVING_CLIMATE,
     CONF_OUTSIDE_TEMPERATURE,
@@ -60,6 +61,8 @@ from .const import (
     OPT_PRICE_ENTITY,
     OPT_PV_POWER,
     OPT_PV_RUN_THRESHOLD,
+    OPT_HEAT_BASE,
+    OPT_HEAT_PER_DH,
     OPT_HEAT_RATE,
     OPT_HEAT_RATE_SLOPE,
     OPT_LIVING_MIN,
@@ -121,6 +124,11 @@ SCHEMA = vol.Schema(
         vol.Required(CONF_LIVING_CLIMATE): CLIMATE,
         vol.Optional(CONF_KITCHEN_CLIMATE): CLIMATE,
         vol.Required(CONF_HEAT_PUMP_POWER): selector.EntitySelector(
+            selector.EntitySelectorConfig(
+                domain="sensor", device_class="power", multiple=True
+            )
+        ),
+        vol.Optional(CONF_HEAT_PUMP_POWER_BACKUP): selector.EntitySelector(
             selector.EntitySelectorConfig(
                 domain="sensor", device_class="power", multiple=True
             )
@@ -381,6 +389,8 @@ class HomeEmsOptionsFlow(OptionsFlow):
             "house_model": (True, [
                 number(OPT_HEAT_RATE, 0.5, 20, 0.1, "kW"),
                 number(OPT_HEAT_RATE_SLOPE, 0, 2, 0.05, "kW/°C"),
+                number(OPT_HEAT_PER_DH, 0.05, 1, 0.001, "kWh/°C·h"),
+                number(OPT_HEAT_BASE, -60, 20, 0.1, "kWh"),
                 number(OPT_CAPACITY, 0, 100, 0.5, "kWh/K"),
                 number(OPT_BASE_LOAD, 0, 3, 0.05, "kW"),
             ]),

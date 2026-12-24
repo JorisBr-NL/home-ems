@@ -1,6 +1,8 @@
 """Binary sensors for Home EMS."""
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.binary_sensor import (
     BinarySensorDeviceClass,
     BinarySensorEntity,
@@ -25,6 +27,7 @@ async def async_setup_entry(
             PricePeakSensor(coordinator, "price_peak"),
             PlanRunNowSensor(coordinator, "plan_run_now"),
             ModelRunNowSensor(coordinator, "model_run_now"),
+            SensorProblemSensor(coordinator, "sensor_problem"),
         ]
     )
 
@@ -69,3 +72,19 @@ class ModelRunNowSensor(HomeEmsEntity, BinarySensorEntity):
         now = dt_util.now()
         run = next((r for r in plan.runs if r.start <= now < r.end), None) if plan else None
         return {"reason": run.reason if run else None}
+
+
+class SensorProblemSensor(HomeEmsEntity, BinarySensorEntity):
+    """On while a configured sensor does not exist or has given nothing for a while (v0.14).
+    The attributes show every problem of this moment and the state of all watched sensors."""
+
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _unrecorded_attributes = frozenset({"sensors", "statistics_without_sensor"})
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.sensor_watch.reported)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.coordinator.sensor_overview()

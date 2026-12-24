@@ -555,3 +555,94 @@ async def test_an_appliance_armed_at_a_good_moment_runs_on_and_answers_are_accep
     await hass.services.async_call(DOMAIN, "appliance_answer",
                                    {"name": "Wasmachine", "approve": True}, blocking=True)
     assert entry.runtime_data.appliance_later == {}
+
+
+PROBLEM = "binary_sensor.home_ems_sensor_problem"
+
+
+async def test_a_sensor_that_does_not_exist_is_reported_and_the_notice_ends(recorder_mock, hass, freezer):
+    entry = MockConfigEntry(domain=DOMAIN, title="Home EMS", unique_id=DOMAIN, options=NO_NIGHT,
+                            data={**DATA, "battery_power": ["sensor.old_battery_name"]})
+    set_house(hass)
+    await _setup(hass, entry)
+    state = hass.states.get(PROBLEM)
+    assert state.state == "off"                                # not at once
+    assert [p["entity"] for p in state.attributes["problems"]] == ["sensor.old_battery_name"]
+    assert state.attributes["sensors"]["grid_power"] == {"sensor.grid_power": "ok"}
+    for _ in range(7):
+        freezer.tick(timedelta(minutes=5))
+        await _refresh(hass, entry)
+    assert hass.states.get(PROBLEM).state == "on"
+    assert entry.runtime_data.sensor_watch.reported == {"sensor.old_battery_name": "missing"}
+    notes = hass.data["persistent_notification"]
+    assert "sensor.old_battery_name" in notes["home_ems_sensor_problem"]["message"]
+
+    # another sensor is chosen (the integration reloads): the notice is gone at once
+    hass.states.async_set("sensor.new_battery_name", "0")
+    hass.config_entries.async_update_entry(
+        entry, data={**DATA, "battery_power": ["sensor.new_battery_name"]})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(PROBLEM).state == "off"
+    assert "home_ems_sensor_problem" not in hass.data["persistent_notification"]
+
+
+async def test_the_backup_power_keeps_the_control_going(recorder_mock, hass):
+    entry = MockConfigEntry(domain=DOMAIN, title="Home EMS", unique_id=DOMAIN, options=NO_NIGHT,
+                            data={**DATA, "heat_pump_power_backup": ["sensor.local_power"]})
+    set_house(hass, hp_w=900.0)
+    hass.states.async_set("sensor.local_power", "880")
+    await _setup(hass, entry)
+    hass.states.async_set("sensor.heat_pump_power", "unavailable")
+    await _refresh(hass, entry)
+    assert entry.runtime_data.data.heat_pump_running is True
+    assert hass.states.get(PROBLEM).attributes["heat_pump_power_source"] == "backup"
+
+
+async def test_a_thermostat_that_takes_no_writes_is_tried_less_often(recorder_mock, hass, entry, freezer):
+    from homeassistant.exceptions import HomeAssistantError
+    set_house(hass)
+    await _setup(hass, entry)
+    tries, broken = [], True
+
+    async def set_temperature(call):
+        tries.append(call.data["temperature"])
+        if broken:
+            raise HomeAssistantError("no answer")
+
+    hass.services.async_register("climate", "set_temperature", set_temperature)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": CONTROL}, blocking=True)
+    await hass.async_block_till_done()
+    first = len(tries)
+    assert first == 1 and hass.states.get(STATUS).state == "error"
+    for _ in range(14):
+        freezer.tick(timedelta(minutes=1))
+        set_house(hass)
+        await _refresh(hass, entry)
+    assert len(tries) == 4                                     # after 1, 3 and 7 minutes
+    assert entry.runtime_data.outage_watch.alert is True       # and it is reported
+    broken = False
+    freezer.tick(timedelta(minutes=1))
+    set_house(hass)
+    await _refresh(hass, entry)
+    assert len(tries) == 5 and hass.states.get(STATUS).state == "writing"
+    assert entry.runtime_data.write_backoff.failures == 0
+
+
+async def test_the_fixed_tariff_is_decided_per_quarter(recorder_mock, hass, freezer):
+    freezer.move_to("2027-01-15T12:00:00+00:00")
+    tz = dt_util.get_default_time_zone()
+    day = dt_util.now().replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=tz)
+    rows = [{"start": (day + timedelta(minutes=15 * k)).isoformat(), "price": 0.40, "market": 0.10}
+            for k in range(192)]
+    set_house(hass)
+    hass.states.async_set("sensor.price", "0.40", {"today": rows[:96], "prices": rows})
+    entry = MockConfigEntry(domain=DOMAIN, title="Home EMS", data=DATA, unique_id=DOMAIN, options={
+        **NO_NIGHT, "price_entity": "sensor.price", "dynamic_from": "2027-01-16",
+        "cost_settings": "contracten:\n  - vanaf: 2026-01-01\n    stroom: 0.30\n"
+                         "    teruglevering: 0.05\n  - vanaf: 2027-01-16\n    dynamisch: true\n"
+                         "    stroom: 0.35\nsaldering_tot: 2026-12-31\n"})
+    await _setup(hass, entry)
+    slots = entry.runtime_data.build_slots()
+    assert {(s.price, s.market) for s in slots[:96]} == {(0.30, 0.05)}
+    assert {(s.price, s.market) for s in slots[96:]} == {(0.40, 0.10)}

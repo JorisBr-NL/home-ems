@@ -178,3 +178,19 @@ def test_executor_state_roundtrip_keeps_the_run_times():
     st = executor.ExecutorState(demand=True, last_start=at(1), last_stop=at(2))
     again = executor.ExecutorState.from_dict(st.to_dict())
     assert (again.demand, again.last_start, again.last_stop) == (True, at(1), at(2))
+
+
+def test_failed_writes_are_tried_less_and_less_often():
+    b = executor.WriteBackoff()
+    tries, minute = [], 0
+    while minute < 60:
+        if not b.waiting(at(minute)):
+            tries.append(minute)
+            b.failed(at(minute))
+        minute += 1
+    assert tries == [0, 1, 3, 7, 15, 30, 45]
+    b.reset()
+    assert not b.waiting(at(60)) and b.failures == 0
+    for _ in range(5000):                # a very long outage
+        b.failed(at(60))
+    assert b.waiting(at(74)) and not b.waiting(at(75))

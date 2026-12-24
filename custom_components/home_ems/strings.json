@@ -8,6 +8,7 @@
           "living_climate": "Living room thermostat (master)",
           "kitchen_climate": "Kitchen thermostat",
           "heat_pump_power": "Heat pump electrical power (one or more sensors)",
+          "heat_pump_power_backup": "Heat pump electrical power, backup (optional; used while the sensors above do not report)",
           "flow_temperature": "Flowmeter temperature (floor water)",
           "flow_rate": "Flowmeter flow rate",
           "grid_power": "Grid power (positive = import, negative = export)",
@@ -25,6 +26,7 @@
           "living_climate": "Living room thermostat (master)",
           "kitchen_climate": "Kitchen thermostat",
           "heat_pump_power": "Heat pump electrical power (one or more sensors)",
+          "heat_pump_power_backup": "Heat pump electrical power, backup (optional; used while the sensors above do not report)",
           "flow_temperature": "Flowmeter temperature (floor water)",
           "flow_rate": "Flowmeter flow rate",
           "grid_power": "Grid power (positive = import, negative = export)",
@@ -68,6 +70,9 @@
       },
       "price_peak": {
         "name": "Price peak"
+      },
+      "sensor_problem": {
+        "name": "Sensor problem"
       }
     },
     "sensor": {
@@ -334,12 +339,16 @@
             "data": {
               "heat_rate_kw": "Heat per run-hour at 0 °C outside",
               "heat_rate_slope": "Heat per run-hour: less per °C warmer",
+              "heat_per_dh": "Heat need per degree-hour",
+              "heat_base_kwh_day": "Heat need: fixed part per day",
               "capacity_kwh_k": "Heat capacity of the house",
               "base_load_kw": "Base load of the house"
             },
             "data_description": {
               "heat_rate_kw": "Heat the heat pump delivers while it runs, at 0 °C outside (measured Quatt Duo: about 7.0 kW).",
               "heat_rate_slope": "How much less heat per degree warmer outside (measured: about 0.4 kW per °C). 0 = the same at every temperature.",
+              "heat_per_dh": "Heat the house loses per hour and per °C the outside is below 18 °C. Example: 0.25 = 6 kWh per day per °C.",
+              "heat_base_kwh_day": "Added to the degree-hours, per day. Negative: free heat from sun, people and appliances. Take both from a straight line through your daily heat against degree-hours.",
               "capacity_kwh_k": "Heat stored per degree room temperature. A room above the target lowers the need, a room below it raises it.",
               "base_load_kw": "Use of the house besides the heat pump, for the solar forecast."
             }

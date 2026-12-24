@@ -8,7 +8,7 @@ on, three things should hold:
 2. with a fixed tariff it plans no runs at night (every quarter costs the same, so the
    warm afternoon hours with a higher COP are the cheapest; the night is for cooling);
 3. it has learned the heat pump at the outdoor temperatures of now (COP and heat per
-   2 C bucket, at least a few hours of running).
+   2 C bucket, at least a few hours of running), and still measures it (v0.14).
 
 `PredictionLog` keeps, for every new plan, the temperature it predicted `lead` ahead, and
 compares it with the measured room once that moment has come. `readiness` sums the checks
@@ -95,6 +95,7 @@ def night_run_hours(runs: Iterable, night: Callable[[datetime], bool]) -> float:
     return quarters / 4
 
 
+SILENT_AFTER = timedelta(hours=1)   # heat measurement away this long: not ready
 EARLY_MARGIN = 0.2   # K above the night minimum: a night run starting higher is early
 
 
@@ -121,8 +122,10 @@ class Readiness:
 
 
 def readiness(log: PredictionLog, night_hours: float | None, fixed_tariff: bool,
-              learned_hours: float | None, min_learned_hours: float) -> Readiness:
-    """Sum the three checks up: ready, not ready (with the reasons) or too little data."""
+              learned_hours: float | None, min_learned_hours: float,
+              silent_for: timedelta | None = None) -> Readiness:
+    """Sum the checks up: ready, not ready (with the reasons) or too little data.
+    `silent_for`: how long the measurements to learn from have been away."""
     reasons: list[str] = []
     short: list[str] = []
     mae = log.mean_abs_error()
@@ -136,6 +139,10 @@ def readiness(log: PredictionLog, night_hours: float | None, fixed_tariff: bool,
     elif fixed_tariff and night_hours > 0:
         reasons.append(f"{night_hours:.2f} h of runs planned at night above the night minimum "
                        "with a fixed tariff")
+    if silent_for is not None and silent_for >= SILENT_AFTER:
+        reasons.append(f"learning paused: no heat measurement for "
+                       f"{silent_for.total_seconds() / 3600:.0f} h (heat output, electrical power "
+                       "or outdoor temperature)")
     if learned_hours is None:
         short.append("no outdoor temperature or heat output sensor")
     elif learned_hours < min_learned_hours:

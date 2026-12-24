@@ -52,11 +52,11 @@ Home EMS bepaalt het schakelpunt; de thermostaat en de warmtepomp voeren alleen 
 
 **Zonneboost.** Tijdens een run met teruglevering gaat het gat tussen setpoint en kamer (waarop de thermostaat moduleert) om de 5 minuten 0,1 °C omhoog zolang er gemiddeld meer dan de *marge* (standaard 300 W) teruggaat, tot het *grootste gat*. Komt er gemiddeld meer dan de marge van het net, dan halveert de verhoging, en die gaat ook weer van het setpoint af. Het overschot is de teruglevering plus wat de draaiende warmtepomp en de batterijen (optioneel, onder *Opnieuw configureren*) gebruiken, nooit meer dan de PV-productie. De boost blijft bewaard bij het opslaan van de opties en bij een korte herstart.
 
-**Vast tarief.** Vul onder *Zon en prijs* bij *Dynamisch contract vanaf* de eerste dag van een contract met kwartierprijzen in. Vóór die datum doet de prijs er niet toe: er is geen prijspiek en geen boost bij een lage prijs, en de planner plant alleen op de COP (de warmste uren). Leeg = prijzen tellen mee.
+**Vast tarief.** Vul onder *Zon en prijs* bij *Dynamisch contract vanaf* de eerste dag van een contract met kwartierprijzen in. Vóór die datum doet de prijs er niet toe: er is geen prijspiek en geen boost bij een lage prijs, en de planner plant alleen op de COP (de warmste uren) en op zonne-overschot. Leeg = prijzen tellen mee. Sinds v0.14 geldt dit per kwartier: op de laatste dag van het vaste contract rekent de planner de uren van morgen al met de echte prijzen. Voor de vaste uren gebruikt hij de stroomprijs (en na de saldering de terugleverprijs) van het contract uit de contracten van het kostenoverzicht, als die er staan.
 
 **Nacht.** In het nachtvenster start alleen het nachtminimum een run; de planner start er geen. In de laatste 2,5 uur van de nacht loopt een run door tot het comfortsetpoint (het niveau waarmee de dag begint), niet hoger. Een run die bij het begin van de nacht nog loopt, krijgt de nachtgrens zodra hij zijn minimale runtijd heeft gehad.
 
-**Als de thermostaat of Home Assistant wegvalt.** De thermostaat houdt dan zelf zijn laatste setpoint vast. Stond dat op het uit-niveau, dan stookt hij alleen als vangnet; liep er net een run, dan regelt hij zelf op dat setpoint tot de verbinding terug is. Is de thermostaat langer dan 10 minuten onbereikbaar terwijl de sturing aan staat, dan zet Home EMS een melding in Home Assistant en schrijft het niets tot hij terug is; daarna schrijft het meteen het gewenste setpoint.
+**Als de thermostaat of Home Assistant wegvalt.** De thermostaat houdt dan zelf zijn laatste setpoint vast. Stond dat op het uit-niveau, dan stookt hij alleen als vangnet; liep er net een run, dan regelt hij zelf op dat setpoint tot de verbinding terug is. Is de thermostaat langer dan 10 minuten onbereikbaar terwijl de sturing aan staat, dan zet Home EMS een melding in Home Assistant en schrijft het niets tot hij terug is; daarna schrijft het meteen het gewenste setpoint. Is de thermostaat wel zichtbaar maar mislukt het schrijven, dan probeert Home EMS het na 1, 2, 4, 8 en daarna elke 15 minuten opnieuw (sinds v0.14, daarvoor elke minuut), met dezelfde melding.
 
 **Lage prijs.** Op of onder de lage prijs (all-in, standaard € 0,20/kWh, 0 = uit) is het gat meteen het grootste gat en is de bovengrens het comfortmaximum (niet in het nachtvenster).
 
@@ -154,6 +154,20 @@ Met de schakelaar `switch.home_ems_control` (*Sturing (setpoint schrijven)*, sta
 
 Instellingen onder *Configureren → Sturing*: de pauze na een handmatige wijziging en de minimale tijd tussen twee wijzigingen.
 
+### Sensorwacht (v0.14)
+
+Valt een sensor weg of krijgt hij een andere naam, dan werkt Home EMS door met minder informatie. Om te voorkomen dat dit onopgemerkt blijft:
+
+- **Melding** in Home Assistant als een ingestelde sensor 30 minuten niet bestaat, niet beschikbaar is of geen bruikbare waarde geeft (omvormers: 2 uur, en niet in het donker). Eén melding met alle sensoren; ze verdwijnt vanzelf als alles 30 minuten terug is, of meteen als je een andere sensor kiest.
+- **Reserve voor het warmtepompvermogen** (optioneel, via *Opnieuw configureren*): geven de gewone sensoren niet allemaal een waarde, dan gebruikt Home EMS meteen de reserve. Pas als de gewone sensoren 5 minuten compleet terug zijn, gaat het terug. Handig als de ene set uit de cloud komt en de andere lokaal.
+- **Leren pauzeert** zolang de warmtemeting, het vermogen of de buitentemperatuur ontbreekt: er komt niets bij, maar er wordt ook niets vergeten. Na een uur staat *Huismodel: klaar om te sturen* op *Niet klaar*, met de reden.
+
+Een sensor die wel een waarde geeft maar blijft hangen op een oude, ziet de sensorwacht niet.
+
+| Entiteit | Betekenis |
+|---|---|
+| `binary_sensor.home_ems_sensor_problem` | aan zolang er een melding loopt; attributen `problems` (alles wat nu mist, met `since`), `heat_pump_power_source` (`main` of `backup`), `sensors` (alle bewaakte sensoren per instelling) en `statistics_without_sensor` (statistieken van het kostenoverzicht zonder bestaande sensor; geen melding) |
+
 ### Advies vergelijken met de werkelijkheid (v0.2)
 
 | Entiteit | Betekenis |
@@ -170,7 +184,7 @@ De tellers en een lopende run blijven bewaard over een herstart van HA (binnen d
 
 De planner rekent uit hoeveel warmte het huis tot het einde van de prijsdata (max. 36 uur) nodig heeft, en zet die run-uren in de goedkoopste kwartieren. De arbiter (hierboven) beslist of een geplande run echt start. Nog niet in de planner: de grenzen per dagdeel en vooruit starten.
 
-- **Warmtevraag:** graaduren uit de temperatuurverwachting × 0,217 kWh, min 5,3 kWh per dag (model uit de data van 14–23 okt 2026).
+- **Warmtevraag:** graaduren uit de temperatuurverwachting × *warmtevraag per graaduur* (standaard 0,217 kWh) plus het *vaste deel per dag* (standaard −5,3 kWh). Sinds v0.14 instelbaar onder *Huis en warmtepomp (planner)*: haal beide uit een rechte lijn door de warmte per dag tegen de graaduren van je eigen huis, liefst met koude dagen erbij. Ook het huismodel gebruikt deze lijn.
 - **Warmte per run-uur** (sinds v0.10.5): *warmte bij 0 °C buiten* min *minder per °C warmer* × de buitentemperatuur (standaard 2,9 kW en 0, dus overal gelijk). Een warmtepomp die meer levert, krijgt minder en langere runs.
 - **Kosten per kWh warmte** per kwartier: de stroomprijs (of, bij PV-overschot boven het basisverbruik, de gemiste terugleververgoeding = marktprijs), gedeeld door de COP bij de buitentemperatuur (COP ≈ 3,5 + 0,15 × T, tussen 2,5 en 7).
 - **Gas** (sinds v0.8, optioneel): met een gasprijssensor (all-in per m³, bijvoorbeeld de gasprijs van Jeroen.nl) vergelijkt de planner per kwartier de kosten van warmte uit de warmtepomp (prijs ÷ COP) met die uit de ketel (gasprijs ÷ (9,77 kWh/m³ × 90%)). Waar de ketel goedkoper is (vorst, prijspiek), rekent de planner dat kwartier tegen de gaskosten, zonder stroom: de warmtepomp kiest zelf tussen compressor en ketel, maar alleen als de thermostaat warmte vraagt. Home EMS blijft daar dus gewoon warmte vragen als dat nodig is (sinds v0.8.1; in v0.8.0 werden zulke kwartieren overgeslagen). Attributen `gas_cost_per_kwh_heat` en `gas_cheaper_quarters` op *Volgende geplande run*.

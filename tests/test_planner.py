@@ -310,3 +310,27 @@ def test_a_flat_price_plans_the_warmest_hours():
     assert cheapest and any(r.start <= start + timedelta(hours=12) < r.end
                             or start + timedelta(hours=12) <= r.start < start + timedelta(hours=16)
                             for r in cheapest)
+
+
+def _tariff_slots(prices):
+    start = datetime(2027, 1, 15, 22, 0, tzinfo=timezone.utc)     # 23:00 local time
+    return [planner.Slot(start=start + k * planner.QUARTER, price=p, market=p / 3, forecast=True)
+            for k, p in enumerate(prices)]
+
+
+def test_the_fixed_tariff_ends_within_the_plan():
+    first = datetime(2027, 1, 15, 23, 0, tzinfo=timezone.utc)     # midnight: dynamic from here
+    slots = _tariff_slots([0.30] * 4 + [0.40, 0.20, 0.50, 0.30])
+    out = planner.apply_fixed_tariff(slots, lambda t: t < first, lambda t: (0.27, 0.05))
+    assert [s.price for s in out] == [0.27] * 4 + [0.40, 0.20, 0.50, 0.30]
+    assert out[0].market == 0.05 and out[0].forecast is False
+    assert out[4:] == slots[4:]                                   # untouched
+
+
+def test_an_unknown_fixed_price_makes_neither_side_look_cheaper():
+    first = datetime(2027, 1, 15, 23, 0, tzinfo=timezone.utc)
+    slots = _tariff_slots([0.30] * 4 + [0.40, 0.20, 0.50, 0.30])
+    out = planner.apply_fixed_tariff(slots, lambda t: t < first)
+    assert all(abs(s.price - 0.35) < 1e-9 for s in out[:4])       # the average of the rest
+    flat = planner.apply_fixed_tariff(slots, lambda t: True)
+    assert {s.price for s in flat} == {planner.FLAT_PRICE}

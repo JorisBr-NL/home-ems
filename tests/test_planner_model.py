@@ -132,3 +132,12 @@ def test_cheap_night_hours_store_heat_with_a_dynamic_contract():
     assert stores, [(r.start, r.end, r.reason) for r in p.runs]
     assert any((r.start + timedelta(hours=1)).hour >= 22 or (r.start + timedelta(hours=1)).hour < 6
                for r in stores)
+
+
+def test_a_steeper_heat_line_loses_more_heat_in_the_cold_only():
+    """v0.14: the heat need is a setting; both lines agree in mild weather."""
+    mild = pm.HouseModel.from_planner(planner.PlannerSettings(heat_per_dh=0.20, heat_base_kwh_day=-5.0), 19.0)
+    steep = pm.HouseModel.from_planner(planner.PlannerSettings(heat_per_dh=0.30, heat_base_kwh_day=-17.0), 19.0)
+    loss = lambda m, out: m.loss_kw_k * (19.0 - out) - m.gains_kw      # noqa: E731
+    assert abs(loss(steep, 13.0) - loss(mild, 13.0)) < 0.01
+    assert loss(steep, -3.0) > loss(mild, -3.0) * 1.3
