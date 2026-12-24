@@ -201,6 +201,7 @@ from .watch import (
     OutageWatch,
     PowerSource,
     SensorWatch,
+    resting,
 )
 from .reserve import START as RESERVE_START, STOP as RESERVE_STOP
 from .reserve import Decision as ReserveDecision
